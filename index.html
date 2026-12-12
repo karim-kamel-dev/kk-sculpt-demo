@@ -201,18 +201,22 @@ function buildIco(level){
   return {verts,faces};
 }
 function buildTopology(){
-  const keys=new Float64Array(F*6);let k=0;
-  for(let i=0;i<F;i++){const a=idx[i*3],b=idx[i*3+1],c=idx[i*3+2];
-    keys[k++]=a*V+b;keys[k++]=b*V+a;keys[k++]=b*V+c;keys[k++]=c*V+b;keys[k++]=c*V+a;keys[k++]=a*V+c}
-  keys.sort();
-  nbrOff=new Uint32Array(V+1);const tmp=new Uint32Array(keys.length);let n=0,prev=-1;
-  for(let i=0;i<keys.length;i++){const key=keys[i];if(key===prev)continue;prev=key;const a=Math.floor(key/V),b=key-a*V;tmp[n++]=b;nbrOff[a+1]++}
-  for(let i=0;i<V;i++)nbrOff[i+1]+=nbrOff[i];
-  nbrIdx=tmp.slice(0,n);
+  // vertex -> incident faces, counting sort (no key sort)
   vfOff=new Uint32Array(V+1);for(let i=0;i<F*3;i++)vfOff[idx[i]+1]++;
   for(let i=0;i<V;i++)vfOff[i+1]+=vfOff[i];
   vfIdx=new Uint32Array(F*3);const fill=vfOff.slice(0,V);
   for(let i=0;i<F*3;i++)vfIdx[fill[idx[i]]++]=(i/3)|0;
+  // vertex -> unique neighbours, one owner at a time with a stamp array (no key sort)
+  const cnt=new Uint32Array(V+1),st=new Int32Array(V).fill(-1);
+  for(let v=0;v<V;v++){const o=vfOff[v],e=vfOff[v+1];
+    for(let j=o;j<e;j++){const f=vfIdx[j]*3;
+      for(let k=0;k<3;k++){const w=idx[f+k];if(w!==v&&st[w]!==v){st[w]=v;cnt[v+1]++}}}}
+  for(let i=0;i<V;i++)cnt[i+1]+=cnt[i];
+  nbrIdx=new Uint32Array(cnt[V]);const cur=cnt.slice(0,V);
+  for(let v=0;v<V;v++){const o=vfOff[v],e=vfOff[v+1];
+    for(let j=o;j<e;j++){const f=vfIdx[j]*3;
+      for(let k=0;k<3;k++){const w=idx[f+k];if(w!==v&&st[w]!==v){st[w]=v;nbrIdx[cur[v]++]=w}}}}
+  nbrOff=cnt;
 }
 
 // ---------- primitives ----------
@@ -429,36 +433,64 @@ function redo(){const s=redoS.pop();if(!s)return;redoBytes-=estBytes(s);if(s.sce
  if(s.nm){s.obj.name=s.n;renderObjects();syncUI();undoS.push(s);histBytes+=estBytes(s);updUndo();scheduleSave();return}if(s.mat){selectObject(s.obj);s.obj.material={...s.n};undoS.push(s);histBytes+=estBytes(s);materialUI();updUndo();scheduleSave();request();return}
   if(s.obj!==curObj)selectObject(s.obj);applySet(s.idx,s.npos,s.ncol,s.nmsk,s.layer);undoS.push(s);histBytes+=estBytes(s);updUndo();scheduleSave();request()}
 function updUndo(){$('bUndo').disabled=!undoS.length;$('bRedo').disabled=!redoS.length}
-function estBytes(s){if(s.xf||s.mat||s.nm)return 128;if(s.xfs)return 128*s.list.length;if(s.scene){let n=0;for(const snap of [s.before,s.after]){if(!snap)continue;for(const o of snap.objects||[]){n+=(o.pos.length+o.base.length+o.idx.length+o.col.length+o.msk.length+(o.grp?o.grp.length:0))*8;for(const L of o.layers||[])n+=L.d.length*8;if(o.mr)n+=((o.mr.p0?o.mr.p0.length:0)+(o.mr.d||[]).reduce((a,x)=>a+(x?x.length:0),0))*8}}return n}if(s.topo){let n=0;for(const m of [s.before,s.after]){if(!m)continue;n+=(m.pos.byteLength||m.pos.length*4)+(m.idx.byteLength||m.idx.length*4)+(m.col.byteLength||0)+(m.msk.byteLength||0)+(m.base?m.base.byteLength:0)+(m.grp?m.grp.byteLength:0);for(const L of m.layers||[])n+=L.d.byteLength||L.d.length*4}return n}let n=(s.idx.byteLength||s.idx.length*4)+(s.pos.byteLength||s.pos.length*4)+(s.col.byteLength||s.col.length*4)+(s.msk.byteLength||s.msk.length*4);if(s.npos)n+=s.npos.byteLength+s.ncol.byteLength+s.nmsk.byteLength;return n}
+function estBytes(s){if(s.xf||s.mat||s.nm)return 128;if(s.xfs)return 128*s.list.length;if(s.scene){let n=0;for(const snap of [s.before,s.after]){if(!snap)continue;for(const o of snap.objects||[]){n+=(o.pos.length+o.base.length+o.idx.length+o.col.length+o.msk.length+(o.grp?o.grp.length:0))*8;for(const L of o.layers||[])n+=L.d.length*8;if(o.mr)n+=((o.mr.p0?o.mr.p0.length:0)+(o.mr.d||[]).reduce((a,x)=>a+(x?x.length:0),0))*8}}return n}if(s.topo){let n=0;for(const m of [s.before,s.after]){if(!m)continue;n+=(m.pos.byteLength||m.pos.length*4)+(m.idx.byteLength||m.idx.length*4)+(m.col.byteLength||0)+(m.msk.byteLength||0)+(m.base?m.base.byteLength:0)+(m.grp?m.grp.byteLength:0)+(m.nor?m.nor.byteLength:0)+(m.topo&&m.topo.nbrIdx?(m.topo.nbrIdx.byteLength+m.topo.vfIdx.byteLength+m.topo.nbrOff.byteLength+m.topo.vfOff.byteLength):0);for(const L of m.layers||[])n+=L.d.byteLength||L.d.length*4}return n}let n=(s.idx.byteLength||s.idx.length*4)+(s.pos.byteLength||s.pos.length*4)+(s.col.byteLength||s.col.length*4)+(s.msk.byteLength||s.msk.length*4);if(s.npos)n+=s.npos.byteLength+s.ncol.byteLength+s.nmsk.byteLength;return n}
 function trimHist(){while(undoS.length>1&&(undoS.length>HIST_MAX||histBytes>HIST_BYTES)){histBytes-=estBytes(undoS[0]);undoS.shift()}while(redoS.length>1&&(redoS.length>HIST_MAX||redoBytes>HIST_BYTES)){redoBytes-=estBytes(redoS[0]);redoS.shift()}}
 function pushHist(s){undoS.push(s);histBytes+=estBytes(s);redoS.length=0;redoBytes=0;trimHist();updUndo()}
 function wholeOp(fn){beginStroke();for(let i=0;i<V;i++)backup(i);fn();const all=new Int32Array(V);for(let i=0;i<V;i++)all[i]=i;updateNormals(all,V);endStroke();request()}
 
 
 // ---------- adaptive edge subdivision ----------
-function meshSnapshot(){return {hg:Array.from(HG),grp:grp.slice(),pos:pos.slice(),idx:idx.slice(),col:col.slice(),msk:msk.slice(),base:base.slice(),active:activeLayer,layers:layers.map(L=>({...L,d:L.d.slice()}))}}
-function restoreMesh(m){if(m.hg)HG=new Set(m.hg);grp=m.grp?m.grp.slice():new Float32Array(m.pos.length/3);pos=m.pos.slice();idx=m.idx.slice();col=m.col.slice();msk=m.msk.slice();base=m.base.slice();layers=m.layers.map(L=>({...L,d:L.d.slice()}));activeLayer=m.active;V=pos.length/3;F=idx.length/3;nor=new Float32Array(pos.length);stampArr=new Uint32Array(V);slot=new Int32Array(V);mark=null;dabSel=null;buildTopology();recalcNormals();uploadStatic();saveToObj(curObj);updInfo();renderLayers();syncUI();request()}
+function meshSnapshot(){return {hg:Array.from(HG),grp:grp.slice(),pos:pos.slice(),nor:nor.slice(),idx:idx.slice(),col:col.slice(),msk:msk.slice(),base:base.slice(),active:activeLayer,layers:layers.map(L=>({...L,d:L.d.slice()})),topo:{nbrOff,nbrIdx,vfOff,vfIdx}}}
+function restoreMesh(m){if(m.hg)HG=new Set(m.hg);grp=m.grp?m.grp.slice():new Float32Array(m.pos.length/3);pos=m.pos.slice();idx=m.idx.slice();col=m.col.slice();msk=m.msk.slice();base=m.base.slice();layers=m.layers.map(L=>({...L,d:L.d.slice()}));activeLayer=m.active;V=pos.length/3;F=idx.length/3;nor=m.nor?m.nor.slice():new Float32Array(pos.length);stampArr=new Uint32Array(V);slot=new Int32Array(V);mark=null;dabSel=null;if(m.topo&&m.topo.nbrOff&&m.topo.nbrOff.length===V+1&&m.topo.nbrIdx&&m.topo.vfOff&&m.topo.vfOff.length===V+1&&m.topo.vfIdx&&m.topo.vfIdx.length===F*3){nbrOff=m.topo.nbrOff;nbrIdx=m.topo.nbrIdx;vfOff=m.topo.vfOff;vfIdx=m.topo.vfIdx}else buildTopology();spatialRefresh();if(!m.nor)recalcNormals();uploadStatic();saveToObj(curObj);updInfo();renderLayers();syncUI();request()}
 let dynStopT=0;
 function dynStop(){if(performance.now()-dynStopT<5000)return;dynStopT=performance.now();toast('Dynamic detail stopped: mesh limit reached. Existing detail is kept.')}
+// Walk only the vertices the brush touches (spatial grid), never the whole mesh.
+function regionVerts(P,R,out,seen){
+ ensureSpatial();
+ const rr=R*R*1.6,rg=R*1.3;
+ const lo=[Math.floor((P[0]-rg)/CELL),Math.floor((P[1]-rg)/CELL),Math.floor((P[2]-rg)/CELL)];
+ const hi=[Math.floor((P[0]+rg)/CELL),Math.floor((P[1]+rg)/CELL),Math.floor((P[2]+rg)/CELL)];
+ for(let x=lo[0];x<=hi[0];x++)for(let y=lo[1];y<=hi[1];y++)for(let z=lo[2];z<=hi[2];z++){
+  const c=spatial.cells.get(cellKey(x,y,z));if(!c)continue;
+  for(const i of c.ids){if(seen.has(i))continue;const dx=pos[i*3]-P[0],dy=pos[i*3+1]-P[1],dz=pos[i*3+2]-P[2];
+   if(dx*dx+dy*dy+dz*dz<rr){seen.add(i);out.push(i)}}}
+}
+function regionEdges(P,R,sym){
+ const verts=[],seenV=new Set();
+ regionVerts(P,R,verts,seenV);
+ if(sym)regionVerts([-P[0],P[1],P[2]],R,verts,seenV);
+ const rr=R*R*1.25,seen=new Set(),cand=[];let sum=0;
+ for(const v of verts){
+  for(let j=vfOff[v];j<vfOff[v+1];j++){const f=vfIdx[j]*3;
+   for(let k=0;k<3;k++){const a=idx[f+k],b=idx[f+(k+1)%3];
+    const key=Math.min(a,b)*200000+Math.max(a,b);if(seen.has(key))continue;seen.add(key);
+    const mx=(pos[a*3]+pos[b*3])/2,my=(pos[a*3+1]+pos[b*3+1])/2,mz=(pos[a*3+2]+pos[b*3+2])/2;
+    const d0=(mx-P[0])**2+(my-P[1])**2+(mz-P[2])**2;
+    const d1=sym?((mx+P[0])**2+(my-P[1])**2+(mz-P[2])**2):1e9;
+    if(d0>=rr&&d1>=rr)continue;
+    const dx=pos[a*3]-pos[b*3],dy=pos[a*3+1]-pos[b*3+1],dz=pos[a*3+2]-pos[b*3+2];
+    const len=Math.sqrt(dx*dx+dy*dy+dz*dz);cand.push({a,b,len});sum+=len;
+   }}}
+ return {cand,sum,verts};
+}
+// new vertices were appended, nothing moved: extend the spatial grid instead of rebuilding it
+function spatialAdopt(oldV){
+ if(!spatial)return;
+ const k=new Array(V);for(let i=0;i<oldV;i++)k[i]=spatial.keys[i];
+ spatial.keys=k;
+ const cx=new Int32Array(V),cy=new Int32Array(V),cz=new Int32Array(V);
+ cx.set(spatial.cx);cy.set(spatial.cy);cz.set(spatial.cz);
+ spatial.cx=cx;spatial.cy=cy;spatial.cz=cz;
+ for(let i=oldV;i<V;i++)spatialPut(i);
+ spatialPos=pos;spatialV=V;
+}
 function refineLocal(P,R,sym,reg){
  if(V>=180000||scenePoints()>=MAX_POINTS){dynStop();return}
- const pxTarget=pxWorld(hit.t)*S.detail;const edges=new Map(),seen=new Set(),cand=[];const oldV=V;const rr=R*R*1.25;
- const key=(a,b)=>Math.min(a,b)*200000+Math.max(a,b);
- const inside=(x,y,z)=>{const d=(x-P[0])**2+(y-P[1])**2+(z-P[2])**2;return d<rr||(sym&&(x+P[0])**2+(y-P[1])**2+(z-P[2])**2<rr)};
- let sum=0;
- for(let f=0;f<F&&cand.length<4000;f++){
-  const a=idx[f*3],b=idx[f*3+1],c=idx[f*3+2];
-  for(const [u,v] of [[a,b],[b,c],[c,a]]){const k=key(u,v);if(seen.has(k))continue;seen.add(k);
-   const x=(pos[u*3]+pos[v*3])/2,y=(pos[u*3+1]+pos[v*3+1])/2,z=(pos[u*3+2]+pos[v*3+2])/2;
-   if(!inside(x,y,z))continue;
-   const dx=pos[u*3]-pos[v*3],dy=pos[u*3+1]-pos[v*3+1],dz=pos[u*3+2]-pos[v*3+2];
-   const len=Math.sqrt(dx*dx+dy*dy+dz*dz);cand.push({a:u,b:v,len});sum+=len;
-  }
- }
+ const pxTarget=pxWorld(hit.t)*S.detail;
+ const {cand,sum,verts}=regionEdges(P,R,sym);
  if(!cand.length)return;
- // Density goal: the detail target in screen pixels at this depth, but never finer than 85% of the
- // edge length already in the brushed area, so one stroke can never ask for a coarser mesh than it
- // has and can never take detail away.
+ const edges=new Map(),oldV=V;
+ const key=(a,b)=>Math.min(a,b)*200000+Math.max(a,b);
  const localMean=sum/cand.length;
  const target=Math.max(pxTarget,localMean*.85),lim=target*target;
  if(reg){reg.local=localMean;reg.target=target}
@@ -478,9 +510,18 @@ function refineLocal(P,R,sym,reg){
   else if(n===1){if(bc>=0){[a,b,c]=[b,c,a];ab=bc}else if(ca>=0){[a,b,c]=[c,a,b];ab=ca}fs.push(a,ab,c,ab,b,c)}
   else{if(ab<0){[a,b,c]=[b,c,a];ab=bc;bc=ca}else if(bc<0){[a,b,c]=[c,a,b];bc=ab;ab=ca}fs.push(b,bc,ab,a,ab,c,ab,bc,c)}
  }
- idx=Uint32Array.from(fs);V=nv;F=idx.length/3;nor=new Float32Array(V*3);stampArr=new Uint32Array(V);slot=new Int32Array(V);mark=null;dabSel=null;buildTopology();recalcNormals();uploadStatic();saveToObj(curObj);updInfo();
+ idx=Uint32Array.from(fs);V=nv;F=idx.length/3;nor=new Float32Array(V*3);stampArr=new Uint32Array(V);slot=new Int32Array(V);mark=null;dabSel=null;buildTopology();spatialAdopt(oldV);const touched=[];for(let i=oldV;i<V;i++)touched.push(i);for(const v of verts)touched.push(v);updateNormals(Int32Array.from(touched),touched.length);uploadStatic();saveToObj(curObj);updInfo();
 }
-function reduceDynamic(){return simplifySelected({dynamic:true})}
+function reduceDynamic(){
+ // The dynamic pass only ever collapses slivers far below the local edge length. Look for one in the
+ // brushed region first; on a normal mesh there is none, so the whole-mesh pass is skipped.
+ for(const r of dynRegions){
+  const {cand,sum}=regionEdges(r.P,r.R,false);
+  if(!cand.length)continue;
+  const local=sum/cand.length,lim=(local*.35)**2;
+  for(const e of cand){if(e.len*e.len<lim){r.local=local;r.target=Math.max(r.target||0,local);return simplifySelected({dynamic:true})}}
+ }
+}
 $('bDynReduce').onclick=()=>{S.dynReduce=!S.dynReduce;syncUI();saveSettings()};$('bDyn').onclick=()=>{S.dyn=!S.dyn;syncUI();saveSettings()};$('sDetail').oninput=e=>{S.detail=+e.target.value;$('oDetail').textContent=S.detail;saveSettings()};
 
 // ---------- camera ----------
@@ -601,9 +642,21 @@ addEventListener('resize',resize);new ResizeObserver(resize).observe(document.ge
 
 // Object-local spatial buckets accelerate brush queries and ray picking.
 let spatial=null,spatialPos=null,spatialV=0;const CELL=.16;
-function cellKey(x,y,z){return x+','+y+','+z}
-function ensureSpatial(){if(spatial&&spatialPos===pos&&spatialV===V)return;spatial={cells:new Map(),keys:new Array(V)};spatialPos=pos;spatialV=V;for(let i=0;i<V;i++)spatialPut(i)}
-function spatialPut(i){const x=Math.floor(pos[i*3]/CELL),y=Math.floor(pos[i*3+1]/CELL),z=Math.floor(pos[i*3+2]/CELL),k=cellKey(x,y,z);if(spatial.keys[i]===k)return;const old=spatial.cells.get(spatial.keys[i]);if(old){old.ids.delete(i);if(!old.ids.size)spatial.cells.delete(spatial.keys[i])}let c=spatial.cells.get(k);if(!c){c={x:x*CELL,y:y*CELL,z:z*CELL,ids:new Set()};spatial.cells.set(k,c)}c.ids.add(i);spatial.keys[i]=k}
+function cellKey(x,y,z){return (x>-500&&x<500&&y>-500&&y<500&&z>-500&&z<500)?((x+512)+(y+512)*1024+(z+512)*1048576):(x+','+y+','+z)}
+function ensureSpatial(){if(spatial&&spatialPos===pos&&spatialV===V)return;spatial={cells:new Map(),keys:new Array(V),cx:new Int32Array(V),cy:new Int32Array(V),cz:new Int32Array(V)};spatialPos=pos;spatialV=V;for(let i=0;i<V;i++)spatialPut(i)}
+// After an undo the mesh comes back mostly unchanged, so re-place every vertex in the existing grid
+// (spatialPut returns immediately when a vertex is still in its own cell) instead of rebuilding it.
+function spatialRefresh(){
+ if(!spatial)return;
+ if(spatialV!==V||spatial.keys.length!==V){spatial=null;return}
+ spatialPos=pos;for(let i=0;i<V;i++)spatialPut(i);
+}
+function spatialPut(i){const x=Math.floor(pos[i*3]/CELL),y=Math.floor(pos[i*3+1]/CELL),z=Math.floor(pos[i*3+2]/CELL);
+ if(spatial.cx[i]===x&&spatial.cy[i]===y&&spatial.cz[i]===z)return;
+ const k=cellKey(x,y,z);const old=spatial.cells.get(spatial.keys[i]);
+ if(old){old.ids.delete(i);if(!old.ids.size)spatial.cells.delete(spatial.keys[i])}
+ let c=spatial.cells.get(k);if(!c){c={x:x*CELL,y:y*CELL,z:z*CELL,ids:new Set()};spatial.cells.set(k,c)}
+ c.ids.add(i);spatial.keys[i]=k;spatial.cx[i]=x;spatial.cy[i]=y;spatial.cz[i]=z}
 function spatialUpdate(list,n){if(!spatial)return;if(spatialPos!==pos||spatialV!==V){spatial=null;return}for(let j=0;j<n;j++)spatialPut(list[j])}
 function brushCandidates(P,R){ensureSpatial();const out=[];let lo=P.map(v=>Math.floor((v-R)/CELL)),hi=P.map(v=>Math.floor((v+R)/CELL));const count=(hi[0]-lo[0]+1)*(hi[1]-lo[1]+1)*(hi[2]-lo[2]+1);if(count>spatial.cells.size*2)return null;for(let x=lo[0];x<=hi[0];x++)for(let y=lo[1];y<=hi[1];y++)for(let z=lo[2];z<=hi[2];z++){const c=spatial.cells.get(cellKey(x,y,z));if(c)for(const i of c.ids)out.push(i)}return out}
 function rayCandidates(eye,d,ps){ensureSpatial();const out=[];for(const c of spatial.cells.values()){let near=0,far=1e9;const center=[c.x+CELL/2,c.y+CELL/2,c.z+CELL/2];const dep=Math.hypot(center[0]-eye[0],center[1]-eye[1],center[2]-eye[2]);const pad=ps*(dep+CELL)*8;for(let j=0;j<3;j++){const v=[c.x,c.y,c.z][j],dd=d[j];if(Math.abs(dd)<1e-12){if(eye[j]<v-pad||eye[j]>v+CELL+pad){far=-1;break}}else{let a=(v-pad-eye[j])/dd,b=(v+CELL+pad-eye[j])/dd;if(a>b)[a,b]=[b,a];near=Math.max(near,a);far=Math.min(far,b);if(near>far)break}}if(near<=far&&far>0)for(const i of c.ids)out.push(i)}return out}
@@ -1641,13 +1694,64 @@ let lastSavedJSON='',saveT=null,saveBusy=false,saveAgain=false,saveBlocked=false
 function saveHealth(t){$('saveHealth').textContent=t;$('sceneStatus').textContent=t}
 function idb(){return new Promise((res,rej)=>{const r=indexedDB.open('kksculpt',1);r.onupgradeneeded=()=>r.result.createObjectStore('p');r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error);r.onblocked=()=>rej(Error('Storage is busy in another window'))})}
 function scheduleSave(){if(saveBlocked)return;saveHealth('Unsaved changes');clearTimeout(saveT);saveT=setTimeout(saveNow,1500)}
-async function saveNow(){if(saveBlocked||!curObj)return false;if(saveBusy){saveAgain=true;return false}{saveToObj(curObj);const bad=objs.find(o=>{for(let i=0;i<o.pos.length;i++)if(!isFinite(o.pos[i])||!isFinite(o.base[i]))return true;return false});if(bad){saveHealth('NOT SAVED: "'+bad.name+'" has invalid points. Run Check mesh, then Repair mesh. Earlier autosave copies are kept.');if(!saveFailureReported){toast('Autosave paused: an object has invalid points. Use Check mesh and Repair.');saveFailureReported=true}return false}}
+// ---------- autosave ----------
+// exportScene keeps plain arrays for the synchronous paths; this one hands the live typed arrays over
+// and lets the save worker do Array.from + JSON.stringify + the IndexedDB write off the main thread.
+function exportSceneRaw(){saveToObj(curObj);return {format:'kk-sculpt',version:1,camera:{...cam},cameraBookmark:cameraBookmark?{...cameraBookmark}:null,settings:{...S},reference,customAlpha,customAlphas,selected:objs.indexOf(curObj),objects:objs.map(o=>({kind:o.kind,name:o.name,material:{...o.material},vis:o.vis,R:o.R.slice(),T:o.T.slice(),s:o.s,piv:(o.piv||Z3).slice(),pos:o.pos,base:o.base,idx:o.idx,col:o.col,msk:o.msk,grp:o.grp||[],hg:Array.from(o.HG||[]),active:o.activeLayer,layers:o.layers.map(L=>({name:L.name,s:L.s,vis:L.vis,d:L.d})),mr:mrExport(o),locked:!!o.locked}))}}
+let saveWorker=null,savePending=null,saveSeq=0;
+function saveWorkerSrc(){return 'let last=null;'+
+ 'function open(){return new Promise((res,rej)=>{const r=indexedDB.open("kksculpt",1);r.onupgradeneeded=()=>r.result.createObjectStore("p");r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error);r.onblocked=()=>rej(new Error("busy"))})}'+
+ 'self.onmessage=async e=>{const m=e.data;try{'+
+ 'const json=JSON.stringify(m.scene,(k,v)=>ArrayBuffer.isView(v)?Array.from(v):v);'+
+ 'if(json===last){self.postMessage({id:m.id,same:true});return}'+
+ 'const db=await open();await new Promise((res,rej)=>{const tx=db.transaction("p","readwrite"),st=tx.objectStore("p"),a=st.get("auto"),b=st.get("recovery1");let A,B,done=0;const nx=()=>{if(++done<2)return;if(B)st.put(B,"recovery2");if(A)st.put(A,"recovery1");st.put({v:3,savedAt:m.savedAt,json:json},"auto")};a.onsuccess=()=>{A=a.result;nx()};b.onsuccess=()=>{B=b.result;nx()};tx.oncomplete=res;tx.onerror=()=>rej(tx.error||new Error("write"));tx.onabort=()=>rej(tx.error||new Error("abort"))});'+
+ 'db.close();last=json;self.postMessage({id:m.id,saved:true,savedAt:m.savedAt})'+
+ '}catch(err){self.postMessage({id:m.id,error:String((err&&err.message)||err)})}}'}
+function getSaveWorker(){
+ if(saveWorker!==null)return saveWorker;
+ try{
+  saveWorker=new Worker(URL.createObjectURL(new Blob([saveWorkerSrc()],{type:'text/javascript'})));
+  saveWorker.onmessage=e=>{const m=e.data;if(!savePending||m.id!==saveSeq)return;const done=savePending;savePending=null;saveBusy=false;
+   if(m.error){saveHealth('NOT SAVED on device. Save a scene file. Storage unavailable or full.');if(!saveFailureReported){toast('Autosave failed. Save a scene file to protect your work.');saveFailureReported=true}}
+   else if(m.same){saveHealth('Saved on device. No new changes.')}
+   else{saveHealth('Saved on device at '+new Date(m.savedAt).toLocaleTimeString());saveFailureReported=false}
+   if(saveAgain){saveAgain=false;scheduleSave()}
+   done(!!m.saved)};
+ }catch(e){saveWorker=false}
+ return saveWorker;
+}
+async function saveNow(){
+ if(saveBlocked||!curObj)return false;
+ if(saveBusy){saveAgain=true;return false}
+ saveToObj(curObj);
+ const bad=objs.find(o=>{for(let i=0;i<o.pos.length;i++)if(!isFinite(o.pos[i])||!isFinite(o.base[i]))return true;return false});
+ if(bad){saveHealth('NOT SAVED: "'+bad.name+'" has invalid points. Run Check mesh, then Repair mesh. Earlier autosave copies are kept.');if(!saveFailureReported){toast('Autosave paused: an object has invalid points. Use Check mesh and Repair.');saveFailureReported=true}return false}
+ const pk=scenePeakBytes();
+ if(pk>SAVE_PEAK_LIMIT){saveHealth('NOT SAVED: scene too large to autosave safely ('+peakMB(pk)+' MB of memory). Bake layers or delete objects, or export OBJ/GLB.');if(!saveFailureReported){toast('Scene too large for autosave. Reduce it or export a file.');saveFailureReported=true}return false}
+ clearTimeout(saveT);
+ const w=getSaveWorker();
+ if(!w)return saveNowSync();
+ saveBusy=true;saveHealth('Saving...');
+ const scene=exportSceneRaw(),savedAt=new Date().toISOString(),id=++saveSeq;
+ const tr=[];
+ for(const o of scene.objects){
+  if(o.pos&&o.pos.slice){o.pos=o.pos.slice();tr.push(o.pos.buffer)}
+  if(o.base&&o.base.slice){o.base=o.base.slice();tr.push(o.base.buffer)}
+  if(o.idx&&o.idx.slice){o.idx=o.idx.slice();tr.push(o.idx.buffer)}
+  if(o.col&&o.col.slice){o.col=o.col.slice();tr.push(o.col.buffer)}
+  if(o.msk&&o.msk.slice){o.msk=o.msk.slice();tr.push(o.msk.buffer)}
+  if(o.grp&&o.grp.slice){o.grp=o.grp.slice();tr.push(o.grp.buffer)}
+  for(const L of o.layers||[])if(L.d&&L.d.slice){L.d=L.d.slice();tr.push(L.d.buffer)}
+ }
+ return await new Promise(res=>{savePending=res;try{w.postMessage({id,scene,savedAt},tr)}catch(e){savePending=null;saveBusy=false;res(saveNowSync())}})
+}
+async function saveNowSync(){if(saveBlocked||!curObj)return false;if(saveBusy){saveAgain=true;return false}{saveToObj(curObj);const bad=objs.find(o=>{for(let i=0;i<o.pos.length;i++)if(!isFinite(o.pos[i])||!isFinite(o.base[i]))return true;return false});if(bad){saveHealth('NOT SAVED: "'+bad.name+'" has invalid points. Run Check mesh, then Repair mesh. Earlier autosave copies are kept.');if(!saveFailureReported){toast('Autosave paused: an object has invalid points. Use Check mesh and Repair.');saveFailureReported=true}return false}}
 {const pk=scenePeakBytes();if(pk>SAVE_PEAK_LIMIT){saveHealth('NOT SAVED: scene too large to autosave safely ('+peakMB(pk)+' MB of memory). Bake layers or delete objects, or export OBJ/GLB.');if(!saveFailureReported){toast('Scene too large for autosave. Reduce it or export a file.');saveFailureReported=true}return false}}clearTimeout(saveT);saveBusy=true;saveHealth('Saving...');let db;
  try{const data={v:3,savedAt:new Date().toISOString(),scene:exportScene()},serial=JSON.stringify(data.scene);if(serial===lastSavedJSON){saveHealth('Saved on device. No new changes.');return true}db=await idb();await new Promise((res,rej)=>{const tx=db.transaction('p','readwrite'),store=tx.objectStore('p'),a=store.get('auto'),b=store.get('recovery1');let A,B,done=0;const next=()=>{if(++done<2)return;if(B)store.put(B,'recovery2');if(A)store.put(A,'recovery1');store.put(data,'auto')};a.onsuccess=()=>{A=a.result;next()};b.onsuccess=()=>{B=b.result;next()};tx.oncomplete=res;tx.onerror=()=>rej(tx.error||Error('Write failed'));tx.onabort=()=>rej(tx.error||Error('Write aborted'))});lastSavedJSON=serial;saveHealth('Saved on device at '+new Date(data.savedAt).toLocaleTimeString());saveFailureReported=false;return true
  }catch(e){saveHealth('NOT SAVED on device. Save a scene file. Storage unavailable or full.');if(!saveFailureReported){toast('Autosave failed. Save a scene file to protect your work.');saveFailureReported=true}return false}finally{db?.close();saveBusy=false;if(saveAgain){saveAgain=false;scheduleSave()}}}
 async function loadSaved(key='auto'){let db;try{db=await idb();return await new Promise((res,rej)=>{const r=db.transaction('p').objectStore('p').get(key);r.onsuccess=()=>res(r.result||null);r.onerror=()=>rej(r.error)})}catch(e){saveHealth('Device storage unavailable. Scene files are the backup.');return null}finally{db?.close()}}
 $('bSaveNow').onclick=()=>{saveBlocked=false;saveNow()};
-$('bRecover').onclick=()=>armScene($('bRecover'),async()=>{const a=await loadSaved('recovery1'),b=await loadSaved('recovery2');for(const d of [a,b]){if(!d)continue;try{if(d.v!==3)continue;loadSceneData(d.scene);saveBlocked=false;await saveNow();toast('Recovered previous autosave');return}catch(e){}}toast('No valid previous recovery copy')});
+$('bRecover').onclick=()=>armScene($('bRecover'),async()=>{const a=await loadSaved('recovery1'),b=await loadSaved('recovery2');for(const d of [a,b]){if(!d)continue;try{if(d.v!==3)continue;loadSceneData(d.json?JSON.parse(d.json):d.scene);saveBlocked=false;await saveNow();toast('Recovered previous autosave');return}catch(e){}}toast('No valid previous recovery copy')});
 addEventListener('visibilitychange',()=>{if(document.hidden)saveNow()});
 cv.addEventListener('webglcontextlost',e=>{e.preventDefault();saveToObj(curObj);saveNow();toast('Graphics paused. Saving scene for recovery.')});
 cv.addEventListener('webglcontextrestored',()=>{try{const selected=curObj;initGL();for(const o of objs){allocGL(o);loadFromObj(o);uploadStatic()}loadFromObj(selected);curObj=selected;resize();request();toast('Graphics restored')}catch(e){toast('Graphics recovery failed. Reload after saving your scene.')}});
@@ -1658,7 +1762,7 @@ cv.addEventListener('webglcontextrestored',()=>{try{const selected=curObj;initGL
   resize();initGL();
   const saved=await loadSaved();if(saved?.reference){reference=saved.reference;updateReference()}
   try{
-    if(saved&&saved.v===3){applySceneData(validateScene(saved.scene));clearTimeout(saveT);lastSavedJSON=JSON.stringify(exportScene());saveHealth('Recovered saved scene from '+new Date(saved.savedAt).toLocaleString());toast('Restored full saved scene')}else if(saved&&saved.v===2&&saved.objs&&saved.objs.length){
+    if(saved&&saved.v===3){applySceneData(validateScene(saved.json?JSON.parse(saved.json):saved.scene));clearTimeout(saveT);lastSavedJSON=getSaveWorker()?'':JSON.stringify(exportScene());saveHealth('Recovered saved scene from '+new Date(saved.savedAt).toLocaleString());toast('Restored full saved scene')}else if(saved&&saved.v===2&&saved.objs&&saved.objs.length){
       for(const so of saved.objs){const o=addObject(so.kind,{verts:Float32Array.from(so.pos),faces:Uint32Array.from(so.idx)},{R:so.R,s:so.s,T:so.T},so.name);o.vis=so.vis;if(so.material)o.material={...so.material};
         col.set(so.col);msk.set(so.msk);if(so.grp&&so.grp.length===V)grp.set(so.grp);HG=new Set((so.hg||[]).filter(Number.isInteger));base=Float32Array.from(so.base);layers=so.layers.map((L,li)=>({name:cleanName(L.name,40,'Layer '+(li+1)),s:L.s,vis:L.vis,d:Float32Array.from(L.d)}));activeLayer=so.active??-1;recalcNormals();uploadStatic();saveToObj(o)}
       const c=objs[saved.cur]||objs[0];selectObject(c);toast('Restored your last sculpt')
