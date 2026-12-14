@@ -5,6 +5,8 @@ dependencies, no network: the whole app is `index.html`.
 
 Live: https://karim-kamel-dev.github.io/kk-sculpt-demo/
 
+<img width="390" height="844" alt="kk sculpt on a phone, mid-sculpt" src="https://github.com/user-attachments/assets/fad968cb-6484-46d4-9d73-eae26929302d">
+
 **Status: experimental demo build, incomplete.** This is a test build published so it can be
 opened on a phone and tried. Parts of it are rough, and the list below is what the file contains,
 not a promise that every tool works well.
